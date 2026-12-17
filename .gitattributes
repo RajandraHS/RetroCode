@@ -1,0 +1,7 @@
+* text=auto
+*.pas text eol=lf
+*.lpr text eol=lf
+*.lpi text eol=lf
+*.sh  text eol=lf
+*.yml text eol=lf
+*.png binary

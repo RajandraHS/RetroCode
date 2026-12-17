@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RetroCode
+GenericName=Text Editor
+Comment=A small, offline, classic-looking code editor
+Exec=retrocode %F
+Terminal=false
+Categories=Development;TextEditor;
+MimeType=text/plain;text/x-pascal;text/x-python;text/x-csrc;

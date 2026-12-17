@@ -1,0 +1,18 @@
+# build output
+/bin/
+/lib/
+/build/
+*.o
+*.ppu
+*.a
+*.compiled
+*.exe
+*.dbg
+*.res
+# Lazarus session / backups
+*.lps
+backup/
+*.bak
+# editor / OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Lazarus version the code base is developed and tested against.
+  LAZARUS_VERSION: '3.0'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Headless unit tests: pure Free Pascal, no display, no GUI toolkit.
+  # ---------------------------------------------------------------------------
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lazarus / Free Pascal
+        uses: gcarreno/setup-lazarus@v3
+        with:
+          lazarus-version: ${{ env.LAZARUS_VERSION }}
+          with-cache: true
+
+      - name: Run test suite
+        shell: bash
+        run: sh tests/run.sh
+
+  # ---------------------------------------------------------------------------
+  # Release builds for Linux (GTK2) and Windows (Win32).
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: retrocode-linux-x86_64
+          - os: windows-latest
+            artifact: retrocode-windows-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK2 development files (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk2.0-dev
+
+      - name: Install Lazarus / Free Pascal
+        uses: gcarreno/setup-lazarus@v3
+        with:
+          lazarus-version: ${{ env.LAZARUS_VERSION }}
+          with-cache: true
+
+      - name: Build (Release)
+        shell: bash
+        run: lazbuild --build-mode=Release RetroCode.lpi
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/retrocode
+          cp bin/RetroCode dist/retrocode/retrocode
+          cp README.md LICENSE dist/retrocode/
+          cp packaging/retrocode.desktop dist/retrocode/
+          tar -C dist -czf ${{ matrix.artifact }}.tar.gz retrocode
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/retrocode | Out-Null
+          Copy-Item bin/RetroCode.exe dist/retrocode/
+          Copy-Item README.md, LICENSE dist/retrocode/
+          Compress-Archive -Path dist/retrocode -DestinationPath ${{ matrix.artifact }}.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.zip
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Early warning only: does the code still build with the newest Lazarus?
+  # Never blocks a merge.
+  # ---------------------------------------------------------------------------
+  build-latest-lazarus:
+    name: Compatibility (Lazarus stable, ubuntu)
+    needs: test
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk2.0-dev
+      - uses: gcarreno/setup-lazarus@v3
+        with:
+          lazarus-version: stable
+          with-cache: true
+      - run: lazbuild --build-mode=Release RetroCode.lpi
+
+  # ---------------------------------------------------------------------------
+  # Publish a GitHub release when a tag like v0.1.0 is pushed.
+  # ---------------------------------------------------------------------------
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
