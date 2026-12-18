@@ -154,3 +154,25 @@ designed so they can be added as modules without touching existing ones.
   done by Windows bitmap-stretching.
 * Settings, logs and recovery data live in `~/.config/retrocode/`
   (Linux) or `%LOCALAPPDATA%\retrocode\` (Windows).
+
+## 9. Build and packaging
+
+| Target | How it is built |
+|--------|-----------------|
+| Windows | `setup-lazarus` (Lazarus 3.0) + `lazbuild` on a Windows runner |
+| Linux tarball | Ubuntu 24.04: distro Free Pascal + Lazarus 3.0 built from source |
+| openSUSE / RHEL RPMs | the same Linux recipe, run inside a container of the target distribution; `packaging/rpm/retrocode.spec` then wraps the binary |
+
+Why Lazarus is built from source on Linux: distributions ship different
+Lazarus versions (or none). Building the pinned tag
+(`packaging/ci/bootstrap-lazarus.sh`) means every distribution compiles with
+the *same* Lazarus; only Free Pascal comes from the distribution, and
+`packaging/ci/check-fpc.sh` verifies up front that all FPC units are present.
+
+The `tests/` suite is compiled with the distribution's own Free Pascal in every
+RPM job, so a compiler-specific problem is caught on that distribution.
+
+Windows-specific code is isolated behind `{$IFDEF WINDOWS}` in two units only
+(`RC.Infra.FileSystem`, `RC.Terminal.Session`). It deliberately avoids the
+`Windows` unit (which shadows RTL names such as `FindClose`) and declares the
+single Win32 call it needs (`MoveFileExW`) itself.

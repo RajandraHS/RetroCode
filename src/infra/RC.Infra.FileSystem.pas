@@ -14,7 +14,6 @@ interface
 uses
   SysUtils, Classes,
   {$IFDEF UNIX} BaseUnix, {$ENDIF}
-  {$IFDEF WINDOWS} Windows, {$ENDIF}
   RC.Core.Types, RC.Core.Interfaces;
 
 type
@@ -36,6 +35,18 @@ type
   end;
 
 implementation
+
+{$IFDEF WINDOWS}
+{ The single Win32 call we need is declared here instead of pulling in the whole
+  `Windows` unit: that unit re-declares names such as FindClose with different
+  signatures and would shadow the SysUtils versions used throughout this file. }
+const
+  MOVEFILE_REPLACE_EXISTING = $00000001;
+  MOVEFILE_WRITE_THROUGH    = $00000008;
+
+function MoveFileExW(lpExistingFileName, lpNewFileName: PWideChar; dwFlags: LongWord): LongBool;
+  stdcall; external 'kernel32.dll' name 'MoveFileExW';
+{$ENDIF}
 
 constructor TDiskFileSystem.Create(const AConfigDirOverride: string);
 begin
@@ -154,7 +165,7 @@ begin
       {$IFDEF WINDOWS}
       if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(Target)),
         MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
-        raise EFileSystemError.Create('MoveFileEx failed, error ' + IntToStr(GetLastError));
+        raise EFileSystemError.Create('MoveFileEx failed, error ' + IntToStr(GetLastOSError));
       Renamed := True;
       {$ENDIF}
     except

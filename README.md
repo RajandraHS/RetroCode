@@ -40,24 +40,47 @@ Everything is stored in a readable `settings.json`.
 
 **100 % offline.** No network access, no telemetry, no account.
 
-## Download
+## Download and install
 
-Prebuilt binaries for every tagged release are on the **Releases** page
-(built by GitHub Actions for Linux x86_64 and Windows x86_64).
+Prebuilt packages for every tagged release are on the **Releases** page.
+
+| Platform | File | Install |
+|----------|------|---------|
+| Windows 10/11 (x86_64) | `retrocode-windows-x86_64.zip` | unzip, run `RetroCode.exe` |
+| Debian, Ubuntu and others (x86_64, GTK2) | `retrocode-linux-x86_64.tar.gz` | unpack, run `./retrocode` (needs `libgtk2.0-0`) |
+| openSUSE Leap 15.6 | `retrocode-*.leap156.x86_64.rpm` | `sudo zypper install ./retrocode-*.rpm` |
+| openSUSE Tumbleweed | `retrocode-*.tumbleweed.x86_64.rpm` | `sudo zypper install ./retrocode-*.rpm` |
+| RHEL 9 / Rocky 9 / AlmaLinux 9 | `retrocode-*.el9.x86_64.rpm` | `sudo dnf install ./retrocode-*.rpm` |
+
+Each RPM is built *inside* its own distribution (see CI below), so it links
+against that distribution's libraries and pulls in `gtk2` automatically.
+
+> **RHEL 10 / Rocky 10 / Alma 10** removed GTK2 from the distribution, so
+> RetroCode (a GTK2 application) does not run there yet. Fedora, RHEL 8 and
+> older openSUSE releases are not part of the automated builds.
 
 ## Build from source
 
-Requirements: [Lazarus](https://www.lazarus-ide.org/) 3.0 or newer (includes
-Free Pascal).
+Requirements: Free Pascal 3.2.x and [Lazarus](https://www.lazarus-ide.org/)
+3.0 (the version this project is developed against), GTK2 development files on
+Linux.
 
 ```sh
-# Linux (needs the GTK2 development files, e.g. `sudo apt install libgtk2.0-dev`)
+# Linux, with Lazarus installed
 lazbuild --build-mode=Release RetroCode.lpi
 ./bin/RetroCode [files...]
 ```
 
+```sh
+# Linux, ANY distro, without installing Lazarus: only Free Pascal + GTK2 headers
+sh packaging/ci/install-deps.sh ubuntu      # or: suse | rhel   (needs root)
+sh packaging/ci/bootstrap-lazarus.sh        # builds lazbuild 3.0 from source (~1 min)
+sh packaging/ci/lazbuild.sh -B --bm=Release RetroCode.lpi
+sh packaging/rpm/build-rpm.sh               # optional: make an RPM (dist/*.rpm)
+```
+
 ```bat
-:: Windows (run from the Lazarus directory or with lazbuild on PATH)
+:: Windows (lazbuild on PATH)
 lazbuild --build-mode=Release RetroCode.lpi
 bin\RetroCode.exe
 ```
@@ -68,18 +91,22 @@ Run the tests (only needs `fpc`, no display):
 sh tests/run.sh
 ```
 
-### Building on GitHub
+### Continuous integration (GitHub Actions)
 
-The repository ships `.github/workflows/ci.yml`. Push it to GitHub and:
+`.github/workflows/ci.yml` runs on every push and pull request:
 
-* every push / pull request runs the test suite on Linux **and** Windows and
-  builds both executables (downloadable from the run's *Artifacts*);
-* pushing a tag such as `v0.1.0` additionally creates a **GitHub Release** with
-  `retrocode-linux-x86_64.tar.gz` and `retrocode-windows-x86_64.zip`:
+1. **Tests** on Linux and Windows (headless).
+2. **Builds**: Linux tarball, Windows zip, and native RPMs for openSUSE Leap,
+   openSUSE Tumbleweed and RHEL 9 (Rocky Linux 9 container). Downloadable from
+   the run's *Artifacts*.
+3. On a tag such as `v0.1.0`, a **GitHub Release** with all files attached:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.1.0 && git push origin v0.1.0     # the tag must equal APP_VERSION
 ```
+
+The RPM jobs are marked `continue-on-error` until they have proven themselves
+on your repository; they never block the Linux/Windows release.
 
 ## Keyboard shortcuts (defaults)
 
@@ -115,6 +142,7 @@ src/core/                     abstractions, event bus, commands, module host, te
 src/infra/                    real file system (atomic writes)
 src/ui/                       shared UI kit: picker, colour schemes, classic look, layout helper
 src/modules/                  settings, documents, editor, workspace, terminal, shell
+packaging/                    CI scripts, RPM spec, desktop file, icon
 tests/                        headless test suite (run.sh)
 docs/ARCHITECTURE.md          design, rules, guarantees
 ```

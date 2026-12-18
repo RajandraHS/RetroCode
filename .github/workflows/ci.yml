@@ -11,20 +11,44 @@ permissions:
   contents: read
 
 env:
-  # Lazarus version the code base is developed and tested against.
+  # Lazarus release the code base is developed and tested against. It is built
+  # from source on Linux (see packaging/ci/bootstrap-lazarus.sh) so that every
+  # distribution uses exactly this version; on Windows the same version is
+  # installed with setup-lazarus.
+  LAZARUS_REF: lazarus_3_0
   LAZARUS_VERSION: '3.0'
 
 jobs:
   # ---------------------------------------------------------------------------
   # Headless unit tests: pure Free Pascal, no display, no GUI toolkit.
   # ---------------------------------------------------------------------------
-  test:
-    name: Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+  test-linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match the application version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="$(sh tools/version.sh)"
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match APP_VERSION ${VERSION} in src/core/RC.Core.Types.pas"
+            exit 1
+          fi
+
+      - name: Install Free Pascal
+        run: sh packaging/ci/install-deps.sh ubuntu
+
+      - name: Check Free Pascal units
+        run: sh packaging/ci/check-fpc.sh
+
+      - name: Run test suite
+        run: sh tests/run.sh
+
+  test-windows:
+    name: Tests (Windows)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -39,28 +63,59 @@ jobs:
         run: sh tests/run.sh
 
   # ---------------------------------------------------------------------------
-  # Release builds for Linux (GTK2) and Windows (Win32).
+  # Linux build (GTK2): generic tarball for Debian / Ubuntu and friends.
   # ---------------------------------------------------------------------------
-  build:
-    name: Build (${{ matrix.os }})
-    needs: test
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact: retrocode-linux-x86_64
-          - os: windows-latest
-            artifact: retrocode-windows-x86_64
+  build-linux:
+    name: Build (Linux)
+    needs: [test-linux, test-windows]
+    runs-on: ubuntu-24.04
+    env:
+      LAZARUS_DIR: ${{ github.workspace }}/../lazarus
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GTK2 development files (Linux)
-        if: runner.os == 'Linux'
+      - name: Install build dependencies
+        run: sh packaging/ci/install-deps.sh ubuntu
+
+      - name: Restore Lazarus build
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LAZARUS_DIR }}
+          key: lazarus-${{ env.LAZARUS_REF }}-gtk2-ubuntu-24.04-${{ hashFiles('packaging/ci/bootstrap-lazarus.sh') }}
+
+      - name: Build Lazarus (lazbuild)
+        run: sh packaging/ci/bootstrap-lazarus.sh
+
+      - name: Build RetroCode (Release)
+        run: sh packaging/ci/lazbuild.sh -B --bm=Release RetroCode.lpi
+
+      - name: Check shared library linkage
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk2.0-dev
+          ldd bin/RetroCode
+          if ldd bin/RetroCode | grep -q "not found"; then echo "::error::missing shared libraries"; exit 1; fi
+
+      - name: Package
+        run: |
+          mkdir -p dist/retrocode
+          cp bin/RetroCode dist/retrocode/retrocode
+          cp README.md LICENSE packaging/retrocode.desktop packaging/retrocode.svg dist/retrocode/
+          tar -C dist -czf retrocode-linux-x86_64.tar.gz retrocode
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retrocode-linux-x86_64
+          path: retrocode-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Windows build (Win32, classic look: no visual-styles manifest).
+  # ---------------------------------------------------------------------------
+  build-windows:
+    name: Build (Windows)
+    needs: [test-linux, test-windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Install Lazarus / Free Pascal
         uses: gcarreno/setup-lazarus@v3
@@ -68,65 +123,106 @@ jobs:
           lazarus-version: ${{ env.LAZARUS_VERSION }}
           with-cache: true
 
-      - name: Build (Release)
+      - name: Build RetroCode (Release)
         shell: bash
         run: lazbuild --build-mode=Release RetroCode.lpi
 
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p dist/retrocode
-          cp bin/RetroCode dist/retrocode/retrocode
-          cp README.md LICENSE dist/retrocode/
-          cp packaging/retrocode.desktop dist/retrocode/
-          tar -C dist -czf ${{ matrix.artifact }}.tar.gz retrocode
-
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/retrocode | Out-Null
           Copy-Item bin/RetroCode.exe dist/retrocode/
           Copy-Item README.md, LICENSE dist/retrocode/
-          Compress-Archive -Path dist/retrocode -DestinationPath ${{ matrix.artifact }}.zip
+          Compress-Archive -Path dist/retrocode -DestinationPath retrocode-windows-x86_64.zip
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.artifact }}.tar.gz
-            ${{ matrix.artifact }}.zip
+          name: retrocode-windows-x86_64
+          path: retrocode-windows-x86_64.zip
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Early warning only: does the code still build with the newest Lazarus?
-  # Never blocks a merge.
+  # Native RPM packages. Each one is built INSIDE its target distribution, so it
+  # links against that distribution's own libraries. Free Pascal comes from the
+  # distribution; Lazarus is built from source (same version everywhere).
+  #
+  # These jobs do not block releases while they are being proven out
+  # (continue-on-error); remove that line once they are green.
   # ---------------------------------------------------------------------------
-  build-latest-lazarus:
-    name: Compatibility (Lazarus stable, ubuntu)
-    needs: test
-    runs-on: ubuntu-latest
+  rpm:
+    name: RPM (${{ matrix.name }})
+    needs: [test-linux, test-windows]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openSUSE Leap 15.6
+            image: opensuse/leap:15.6
+            family: suse
+            disttag: leap156
+            artifact: retrocode-rpm-opensuse-leap-15.6
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            family: suse
+            disttag: tumbleweed
+            artifact: retrocode-rpm-opensuse-tumbleweed
+          - name: RHEL 9 (Rocky Linux 9)
+            image: rockylinux:9
+            family: rhel
+            disttag: ''
+            artifact: retrocode-rpm-rhel9
+    env:
+      LAZARUS_DIR: /opt/lazarus
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk2.0-dev
-      - uses: gcarreno/setup-lazarus@v3
+
+      - name: Install build dependencies
+        run: sh packaging/ci/install-deps.sh ${{ matrix.family }}
+
+      - name: Check Free Pascal units
+        run: sh packaging/ci/check-fpc.sh
+
+      - name: Run test suite on this distribution's Free Pascal
+        run: sh tests/run.sh
+
+      - name: Build Lazarus (lazbuild)
+        run: sh packaging/ci/bootstrap-lazarus.sh
+
+      - name: Build RetroCode (Release)
+        run: sh packaging/ci/lazbuild.sh -B --bm=Release RetroCode.lpi
+
+      - name: Check shared library linkage
+        run: |
+          ldd bin/RetroCode
+          if ldd bin/RetroCode | grep -q "not found"; then echo "missing shared libraries"; exit 1; fi
+
+      - name: Build RPM
+        run: sh packaging/rpm/build-rpm.sh "$(sh tools/version.sh)" "${{ matrix.disttag }}"
+
+      - name: Show package contents
+        run: |
+          rpm -qpl dist/*.rpm
+          rpm -qpR dist/*.rpm
+
+      - uses: actions/upload-artifact@v4
         with:
-          lazarus-version: stable
-          with-cache: true
-      - run: lazbuild --build-mode=Release RetroCode.lpi
+          name: ${{ matrix.artifact }}
+          path: dist/*.rpm
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # Publish a GitHub release when a tag like v0.1.0 is pushed.
   # ---------------------------------------------------------------------------
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
+    needs: [build-linux, build-windows, rpm]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -134,6 +230,8 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: List release files
+        run: ls -la artifacts
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
