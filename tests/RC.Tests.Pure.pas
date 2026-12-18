@@ -65,6 +65,35 @@ begin
   CheckEq('caf'#$C3#$A9, DecodeBytes(EncodeText('caf'#$C3#$A9, teLatin1), teLatin1));
 end;
 
+procedure T_Utf16Strings;
+{ Regression: UTF-16 decoding once returned a string tagged CP_UTF8 (UTF8Encode).
+  Where the system code page is not UTF-8 (Windows) such a string no longer
+  compared equal to, or concatenated cleanly with, the plain UTF-8 strings used
+  everywhere else, and non-ASCII text came out garbled. }
+var
+  S, D: string;
+  B: TBytes;
+  Enc: TTextEncoding;
+begin
+  { U+00E9 U+20AC, then U+1F600 (outside the BMP: a surrogate pair) }
+  S := 'caf'#$C3#$A9#$E2#$82#$AC' '#$F0#$9F#$98#$80' end';
+  for Enc := teUTF16LE to teUTF16BE do
+  begin
+    D := DecodeBytes(EncodeText(S, Enc), Enc);
+    CheckEq(Length(S), Length(D), 'byte length ' + EncodingName[Enc]);
+    CheckEq(S, D, 'text ' + EncodingName[Enc]);
+    Check(D + '!' = S + '!', 'concatenation ' + EncodingName[Enc]);
+  end;
+  { exact bytes: BOM, then U+00E9 and U+20AC in the requested byte order }
+  B := EncodeText(#$C3#$A9#$E2#$82#$AC, teUTF16LE);
+  CheckEq(Int64(6), Length(B), 'LE length');
+  Check((B[0] = $FF) and (B[1] = $FE) and (B[2] = $E9) and (B[3] = $00)
+    and (B[4] = $AC) and (B[5] = $20), 'LE bytes');
+  B := EncodeText(#$C3#$A9#$E2#$82#$AC, teUTF16BE);
+  Check((B[0] = $FE) and (B[1] = $FF) and (B[2] = $00) and (B[3] = $E9)
+    and (B[4] = $20) and (B[5] = $AC), 'BE bytes');
+end;
+
 procedure T_BomWrittenAndSkipped;
 var B: TBytes;
 begin
@@ -487,6 +516,7 @@ begin
   Test('detect BOMs', @T_DetectBoms);
   Test('detect latin-1 / reject bad utf-8', @T_DetectLatin1);
   Test('encode/decode roundtrip', @T_Roundtrip);
+  Test('UTF-16 text stays plain UTF-8 (all planes)', @T_Utf16Strings);
   Test('BOM written and skipped', @T_BomWrittenAndSkipped);
   Test('CanEncode guards lossy latin-1', @T_CanEncode);
   Test('binary detection', @T_Binary);

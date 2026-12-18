@@ -86,6 +86,20 @@ begin
   Result := False;
 end;
 
+{ Copies raw bytes into a plain string, keeping the bytes untouched.
+  UTF8Encode returns a string tagged with code page CP_UTF8, while the rest of
+  the code base keeps UTF-8 bytes in plain strings (tagged with the system code
+  page). Where the system code page is not UTF-8 (Windows: CP1252) comparing or
+  concatenating the two kinds makes the RTL convert through UTF-16 and read the
+  plain one as CP1252, which garbles every non-ASCII character. Copying the
+  bytes gives the result the same tag as every other internal string. }
+function RawBytesToString(const R: RawByteString): string;
+begin
+  Result := '';
+  SetLength(Result, Length(R));
+  if Length(R) > 0 then Move(R[1], Result[1], Length(R));
+end;
+
 function Utf16ToUtf8(const B: TBytes; Start: Integer; BigEndian: Boolean): string;
 var
   U: UnicodeString;
@@ -103,7 +117,7 @@ begin
     else
       U[I + 1] := WideChar((Word(Hi) shl 8) or Lo);
   end;
-  Result := UTF8Encode(U);
+  Result := RawBytesToString(UTF8Encode(U));
 end;
 
 function DecodeBytes(const B: TBytes; Enc: TTextEncoding): string;
